@@ -128,3 +128,44 @@ jobs:
           for (const suite of report.suites ?? []) summarize(suite);
           NODE
           exit "$smoke_exit"
+
+  alert:
+    name: Alert production smoke failure
+    needs: smoke
+    if: >-
+      failure() && needs.smoke.result == 'failure' &&
+      github.event_name == 'repository_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open GitHub issue for the failed deployment
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SBI_DEPLOYMENT_ID: ${{ github.event.client_payload.id }}
+        run: |
+          if [[ ! "$SBI_DEPLOYMENT_ID" =~ ^dpl_[A-Za-z0-9]+$ ]]; then
+            echo '::error::Identificador do deploy invalido.'
+            exit 1
+          fi
+
+          marker="<!-- sbi-published-smoke:$SBI_DEPLOYMENT_ID -->"
+          existing_markers="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=all&per_page=100" \
+            --jq '.[] | select(.pull_request == null and .user.login == "github-actions[bot]") | (.body // "") | split("\n")[] | select(startswith("<!-- sbi-published-smoke:"))')"
+          if grep -Fxq -- "$marker" <<< "$existing_markers"; then
+            echo 'O alerta deste deploy ja existe.'
+            exit 0
+          fi
+
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          body="$(printf '%s\n\n%s\n\n%s\n' \
+            'O smoke automático do SBI falhou após a promoção de um deploy de produção na Vercel.' \
+            "Confira o [resultado no GitHub Actions]($run_url)." \
+            "$marker")"
+
+          gh api --method POST "repos/$GITHUB_REPOSITORY/issues" \
+            --raw-field "title=Smoke de produção do SBI falhou ($SBI_DEPLOYMENT_ID)" \
+            --raw-field "body=$body" \
+            --field "assignees[]=$GITHUB_REPOSITORY_OWNER" \
+            --jq '.html_url'
