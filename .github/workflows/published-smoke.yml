@@ -29,6 +29,8 @@ concurrency:
 jobs:
   smoke:
     name: published smoke
+    outputs:
+      run_attempt: ${{ github.run_attempt }}
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'repository_dispatch' &&
@@ -189,11 +191,17 @@ jobs:
     permissions:
       issues: write
     steps:
-      - name: Close recovered GitHub alerts
+      - name: Comment on and close recovered GitHub alerts
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          SMOKE_RUN_ATTEMPT: ${{ needs.smoke.outputs.run_attempt }}
         run: |
+          if [[ ! "$SMOKE_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]; then
+            echo '::error::A tentativa do smoke não está disponível.'
+            exit 1
+          fi
+
           open_alerts="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" --jq '
             .[] | select(.pull_request == null and .user.login == "github-actions[bot]")
             | [(.body // "") | split("\n")[] | rtrimstr("\r")
@@ -205,7 +213,22 @@ jobs:
             exit 0
           fi
 
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$SMOKE_RUN_ATTEMPT"
+          marker="<!-- sbi-published-smoke-recovery:$GITHUB_RUN_ID:$SMOKE_RUN_ATTEMPT -->"
+          comment="$(printf '%s\n\n%s\n\n%s\n' \
+            'O smoke automático do SBI voltou a passar em produção.' \
+            "Veja a [execução que confirmou a recuperação]($run_url)." \
+            "$marker")"
+
           while IFS= read -r issue_number; do
-            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/$issue_number" \
+            issue_endpoint="repos/$GITHUB_REPOSITORY/issues/$issue_number"
+            posted_markers="$(gh api --paginate "$issue_endpoint/comments?per_page=100" --jq '
+              .[] | select(.user.login == "github-actions[bot]")
+              | (.body // "") | split("\n")[] | rtrimstr("\r")
+              | select(startswith("<!-- sbi-published-smoke-recovery:"))')"
+            if ! grep -Fxq -- "$marker" <<< "$posted_markers"; then
+              gh api --method POST "$issue_endpoint/comments" --raw-field "body=$comment" --jq '.html_url'
+            fi
+            gh api --method PATCH "$issue_endpoint" \
               --raw-field state=closed --raw-field state_reason=completed --jq '.html_url'
           done <<< "$open_alerts"
