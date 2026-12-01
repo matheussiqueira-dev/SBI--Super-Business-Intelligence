@@ -196,11 +196,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SMOKE_RUN_ATTEMPT: ${{ needs.smoke.outputs.run_attempt }}
+          VERCEL_DEPLOYMENT_ID: ${{ github.event.client_payload.id }}
         run: |
           if [[ ! "$SMOKE_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]; then
             echo '::error::A tentativa do smoke não está disponível.'
             exit 1
           fi
+
+          if [[ ! "$VERCEL_DEPLOYMENT_ID" =~ ^dpl_[A-Za-z0-9]+$ ]]; then
+            echo '::error::O identificador do deploy de produção é inválido.'
+            exit 1
+          fi
+          deployment_url="https://vercel.com/matheus-henrique-dias-siqueiras-projects/sbi-app/${VERCEL_DEPLOYMENT_ID#dpl_}"
 
           open_alerts="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" --jq '
             .[] | select(.pull_request == null and .user.login == "github-actions[bot]")
@@ -215,9 +222,10 @@ jobs:
 
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$SMOKE_RUN_ATTEMPT"
           marker="<!-- sbi-published-smoke-recovery:$GITHUB_RUN_ID:$SMOKE_RUN_ATTEMPT -->"
-          comment="$(printf '%s\n\n%s\n\n%s\n' \
+          comment="$(printf '%s\n\n%s\n\n%s\n\n%s\n' \
             'O smoke automático do SBI voltou a passar em produção.' \
             "Veja a [execução que confirmou a recuperação]($run_url)." \
+            "[Ver deploy de produção na Vercel]($deployment_url)." \
             "$marker")"
 
           while IFS= read -r issue_number; do
