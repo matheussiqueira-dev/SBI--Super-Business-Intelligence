@@ -172,9 +172,11 @@ jobs:
           fi
 
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
-          body="$(printf '%s\n\n%s\n\n%s\n' \
+          deployment_url="https://vercel.com/matheus-henrique-dias-siqueiras-projects/sbi-app/${SBI_DEPLOYMENT_ID#dpl_}"
+          body="$(printf '%s\n\n%s\n\n%s\n\n%s\n' \
             'O smoke automático do SBI falhou após a promoção de um deploy de produção na Vercel.' \
             "Confira o [resultado no GitHub Actions]($run_url)." \
+            "[Ver deploy de produção na Vercel]($deployment_url)." \
             "$marker")"
 
           gh api --method POST "repos/$GITHUB_REPOSITORY/issues" \
