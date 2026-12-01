@@ -1,10 +1,16 @@
 name: Published smoke
+run-name: >-
+  ${{ github.event_name == 'repository_dispatch'
+    && format('Published smoke / Vercel {0}', github.event.client_payload.id)
+    || 'Published smoke / manual' }}
 
-# Verificacao manual do ambiente publicado (Vercel -> Render -> Neon), somente leitura: login dos dois papeis,
+# Verificacao somente leitura do ambiente publicado (Vercel -> Render -> Neon): login dos dois papeis,
 # menu, indicadores e meta do /gestao, cliente Olist com documento mascarado e axe WCAG 2.2 AA.
-# Disparo: gh workflow run published-smoke.yml [-f base_url=https://...]
+# Disparo apos promocao na Vercel ou manual: gh workflow run published-smoke.yml [-f base_url=https://...]
 # Contas: segredos SBI_SMOKE_MANAGER_EMAIL/_PASSWORD e SBI_SMOKE_SELLER_EMAIL/_PASSWORD (D-PUB-08).
 on:
+  repository_dispatch:
+    types: [vercel.deployment.promoted]
   workflow_dispatch:
     inputs:
       base_url:
@@ -16,14 +22,22 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}
+  group: ${{ github.workflow }}-${{ github.event.client_payload.id || 'manual' }}
+  cancel-in-progress: false
 
 jobs:
   smoke:
     name: published smoke
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'repository_dispatch' &&
+        github.actor == 'vercel[bot]' &&
+        github.event.client_payload.project.id == 'prj_iXt0FJ8zQANubUCQDyqQKP9ZrqNA' &&
+        github.event.client_payload.environment == 'production' &&
+        github.event.client_payload.id != '')
     runs-on: ubuntu-latest
     env:
-      SBI_SMOKE_BASE_URL: ${{ inputs.base_url || 'https://sbi-app-alpha.vercel.app' }}
+      SBI_SMOKE_BASE_URL: ${{ (github.event_name == 'workflow_dispatch' && inputs.base_url) || 'https://sbi-app-alpha.vercel.app' }}
     steps:
       - name: Check secrets
         shell: bash
@@ -53,6 +67,21 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # Rode a suite da main; use apenas os arquivos publicos da revisao promovida para comparar os avatares.
+      - name: Checkout deployed assets
+        id: deployed-assets
+        if: >-
+          github.event_name == 'repository_dispatch' && github.event.client_payload.git.sha &&
+          github.event.client_payload.git.sha != github.sha
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.client_payload.git.sha }}
+          path: .sbi-deployed
+          sparse-checkout: frontend/public/avatares
+          persist-credentials: false
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -69,6 +98,7 @@ jobs:
         working-directory: frontend
         shell: bash
         env:
+          SBI_SMOKE_ASSETS_DIR: ${{ steps.deployed-assets.outcome == 'success' && format('{0}/.sbi-deployed/frontend/public', github.workspace) || '' }}
           SBI_SMOKE_MANAGER_EMAIL: ${{ secrets.SBI_SMOKE_MANAGER_EMAIL }}
           SBI_SMOKE_MANAGER_PASSWORD: ${{ secrets.SBI_SMOKE_MANAGER_PASSWORD }}
           SBI_SMOKE_SELLER_EMAIL: ${{ secrets.SBI_SMOKE_SELLER_EMAIL }}

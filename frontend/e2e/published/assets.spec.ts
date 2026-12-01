@@ -5,13 +5,14 @@ import { join } from 'node:path';
 
 /** Smoke publico sem credenciais ou escrita de dados; pode rodar separado do smoke autenticado. */
 test('publicacao: avatares e expressoes correspondem aos arquivos desta revisao', async ({ request }) => {
+  const assetsDirectory = process.env.SBI_SMOKE_ASSETS_DIR || join(process.cwd(), 'public');
   for (const number of [9, 12, 13, 18, 19, 21, 26]) {
     for (const folder of ['avatares', 'avatares/expressoes']) {
       const file = `${folder}/avatar-${number}.webp`;
       const response = await request.get(`/${file}`);
       expect(response.status(), file).toBe(200);
       expect(response.headers()['content-type'], file).toContain('image/webp');
-      expect((await response.body()).equals(readFileSync(join(process.cwd(), 'public', file))), file).toBe(true);
+      expect((await response.body()).equals(readFileSync(join(assetsDirectory, file))), file).toBe(true);
     }
   }
 });
