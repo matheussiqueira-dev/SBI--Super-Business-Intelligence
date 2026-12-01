@@ -4,7 +4,7 @@ import { defineConfig } from '@playwright/test';
 export default defineConfig({
   testDir:'./e2e/published', testMatch:'**/*.spec.ts', fullyParallel:false, workers:1, retries:1, timeout:120000,
   outputDir:'test-results-published',
-  reporter:[['list'], ['html', { open:'never', outputFolder:'playwright-report-published' }]],
-  use:{ baseURL: process.env.SBI_SMOKE_BASE_URL || 'https://sbi-app-alpha.vercel.app', screenshot:'on', trace:'retain-on-failure',
+  reporter:'list',
+  use:{ baseURL: process.env.SBI_SMOKE_BASE_URL || 'https://sbi-app-alpha.vercel.app', screenshot:'off', trace:'off', video:'off', serviceWorkers:'block',
         navigationTimeout:90000 },
 });

@@ -2,7 +2,8 @@
 // Roda com playwright.published.config.mjs; contas e senhas vem do ambiente (segredos do GitHub no workflow).
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { test, expect, type Page, type Request } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
+import { test } from './fixtures.ts';
 import AxeBuilder from '@axe-core/playwright';
 
 const AXE_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
@@ -20,18 +21,6 @@ function recurringCpf(): string {
   const cpf = rows.find(line => line.startsWith('CLI-001,'))?.split(',')[column];
   if (!cpf) throw new Error('CLI-001 sem CPF em clientes.csv');
   return cpf;
-}
-
-/** Somente leitura: fora login, logout e token CSRF, a API publicada so recebe GET. */
-function guardReadOnly(page: Page): Request[] {
-  const writes: Request[] = [];
-  page.on('request', request => {
-    const url = request.url();
-    if (url.includes('/api/backend/') && request.method() !== 'GET' && !/\/auth\/(login|logout)$/.test(new URL(url).pathname)) {
-      writes.push(request);
-    }
-  });
-  return writes;
 }
 
 async function login(page: Page, account: { email: string; password: string }) {
@@ -55,7 +44,6 @@ test('[CT-PUB-01] login sem sessao e axe em /entrar', async ({ page }) => {
 });
 
 test('[CT-PUB-02] gerente: menu completo, 4 indicadores, meta do mes e axe em /gestao e /vender', async ({ page }) => {
-  const writes = guardReadOnly(page);
   await login(page, MANAGER);
   const nav = page.getByRole('navigation', { name: 'Áreas' });
   for (const item of ['Visão geral', 'Produtos e preços', 'Promoções', 'Estoque', 'Análises', 'Usuários',
@@ -65,18 +53,16 @@ test('[CT-PUB-02] gerente: menu completo, 4 indicadores, meta do mes e axe em /g
   await page.goto('/gestao');
   const kpis = page.getByRole('region', { name: 'Indicadores do período' });
   for (const kpi of ['Faturamento confirmado', 'Lucro bruto', 'Margem bruta', 'Pedidos pagos']) {
-    await expect(kpis.locator('.kpi').filter({ hasText: kpi })).toBeVisible({ timeout: 60_000 });
+    await expect(kpis.locator('.kpi').filter({ has: page.getByText(kpi, { exact: true }) })).toBeVisible({ timeout: 60_000 });
   }
   await expect(page.locator('#meta-titulo')).toBeVisible();
   await axe(page, 'gerente /gestao');
   await page.goto('/vender');
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
   await axe(page, 'gerente /vender');
-  expect(writes.map(r => `${r.method()} ${r.url()}`)).toEqual([]);
 });
 
 test('[CT-PUB-03] vendedor: menu sem gestao e /gestao sem acesso', async ({ page }) => {
-  const writes = guardReadOnly(page);
   await login(page, SELLER);
   const nav = page.getByRole('navigation', { name: 'Áreas' });
   for (const item of ['Vender', 'Vendas', 'Clientes', 'Meu desempenho', 'Trocar senha']) {
@@ -87,11 +73,9 @@ test('[CT-PUB-03] vendedor: menu sem gestao e /gestao sem acesso', async ({ page
   }
   await page.goto('/gestao');
   await expect(page.getByText('Sem acesso a esta área')).toBeVisible();
-  expect(writes.map(r => `${r.method()} ${r.url()}`)).toEqual([]);
 });
 
 test('[CT-PUB-04] vendedor: cliente Olist recorrente com historico e documento mascarado', async ({ page }) => {
-  const writes = guardReadOnly(page);
   const cpf = recurringCpf();
   await login(page, SELLER);
   await page.goto('/clientes');
@@ -108,14 +92,11 @@ test('[CT-PUB-04] vendedor: cliente Olist recorrente com historico e documento m
   await expect(page.getByRole('tab', { name: 'Pedidos' })).toBeVisible();
   await page.getByRole('tab', { name: 'Pedidos' }).click();
   await expect(page.getByRole('tabpanel').locator('tbody tr').first()).toBeVisible();
-  expect(writes.map(r => `${r.method()} ${r.url()}`)).toEqual([]);
 });
 
 test('[CT-PUB-05] axe em /vender do vendedor', async ({ page }) => {
-  const writes = guardReadOnly(page);
   await login(page, SELLER);
   await page.goto('/vender');
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
   await axe(page, 'vendedor /vender');
-  expect(writes.map(r => `${r.method()} ${r.url()}`)).toEqual([]);
 });

@@ -24,13 +24,14 @@ jobs:
     runs-on: ubuntu-latest
     env:
       SBI_SMOKE_BASE_URL: ${{ inputs.base_url || 'https://sbi-app-alpha.vercel.app' }}
-      SBI_SMOKE_MANAGER_EMAIL: ${{ secrets.SBI_SMOKE_MANAGER_EMAIL }}
-      SBI_SMOKE_MANAGER_PASSWORD: ${{ secrets.SBI_SMOKE_MANAGER_PASSWORD }}
-      SBI_SMOKE_SELLER_EMAIL: ${{ secrets.SBI_SMOKE_SELLER_EMAIL }}
-      SBI_SMOKE_SELLER_PASSWORD: ${{ secrets.SBI_SMOKE_SELLER_PASSWORD }}
     steps:
       - name: Check secrets
         shell: bash
+        env:
+          SBI_SMOKE_MANAGER_EMAIL: ${{ secrets.SBI_SMOKE_MANAGER_EMAIL }}
+          SBI_SMOKE_MANAGER_PASSWORD: ${{ secrets.SBI_SMOKE_MANAGER_PASSWORD }}
+          SBI_SMOKE_SELLER_EMAIL: ${{ secrets.SBI_SMOKE_SELLER_EMAIL }}
+          SBI_SMOKE_SELLER_PASSWORD: ${{ secrets.SBI_SMOKE_SELLER_PASSWORD }}
         run: |
           missing=""
           for name in SBI_SMOKE_MANAGER_EMAIL SBI_SMOKE_MANAGER_PASSWORD SBI_SMOKE_SELLER_EMAIL SBI_SMOKE_SELLER_PASSWORD; do
@@ -58,19 +59,42 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Playwright against the published site
+      - name: Install Playwright
         working-directory: frontend
         run: |
           npm ci --no-audit --no-fund
           npx playwright install --with-deps chromium
-          npx playwright test -c playwright.published.config.mjs
 
-      - name: Upload report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: published-smoke
-          path: |
-            frontend/playwright-report-published/
-            frontend/test-results-published/
-          if-no-files-found: ignore
+      - name: Playwright against the published site
+        working-directory: frontend
+        shell: bash
+        env:
+          SBI_SMOKE_MANAGER_EMAIL: ${{ secrets.SBI_SMOKE_MANAGER_EMAIL }}
+          SBI_SMOKE_MANAGER_PASSWORD: ${{ secrets.SBI_SMOKE_MANAGER_PASSWORD }}
+          SBI_SMOKE_SELLER_EMAIL: ${{ secrets.SBI_SMOKE_SELLER_EMAIL }}
+          SBI_SMOKE_SELLER_PASSWORD: ${{ secrets.SBI_SMOKE_SELLER_PASSWORD }}
+        run: |
+          # Renderize somente o resumo. As mensagens de erro do navegador podem incluir dados de sessao.
+          export PLAYWRIGHT_JSON_OUTPUT_FILE="$RUNNER_TEMP/sbi-smoke.json"
+          smoke_exit=0
+          npx playwright test -c playwright.published.config.mjs --reporter=json >"$RUNNER_TEMP/sbi-smoke-output.log" 2>&1 || smoke_exit=$?
+          if [ ! -s "$PLAYWRIGHT_JSON_OUTPUT_FILE" ]; then
+            echo '::error::Playwright nao produziu um relatorio de resultados.'
+            exit 1
+          fi
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          const report = JSON.parse(readFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE, 'utf8'));
+          const { expected, unexpected, flaky, skipped } = report.stats;
+          console.log(`Passaram: ${expected}; falharam: ${unexpected}; intermitentes: ${flaky}; pulados: ${skipped}`);
+          function summarize(suite) {
+            for (const spec of suite.specs ?? []) {
+              const id = spec.title.match(/^\[CT-PUB-0[1-5]\]/)?.[0];
+              const status = spec.tests?.[0]?.status;
+              if (id && ['expected', 'unexpected', 'flaky', 'skipped'].includes(status)) console.log(`${id} ${status}`);
+            }
+            for (const child of suite.suites ?? []) summarize(child);
+          }
+          for (const suite of report.suites ?? []) summarize(suite);
+          NODE
+          exit "$smoke_exit"
