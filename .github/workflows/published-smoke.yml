@@ -22,8 +22,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.client_payload.id || 'manual' }}
-  cancel-in-progress: false
+  # Os smokes automáticos testam o mesmo domínio. Atualize as issues na ordem em que os testes rodam.
+  group: ${{ github.workflow }}-${{ github.event_name == 'repository_dispatch' && 'production' || 'manual' }}
+  queue: max
 
 jobs:
   smoke:
@@ -151,10 +152,20 @@ jobs:
           fi
 
           marker="<!-- sbi-published-smoke:$SBI_DEPLOYMENT_ID -->"
-          existing_markers="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=all&per_page=100" \
-            --jq '.[] | select(.pull_request == null and .user.login == "github-actions[bot]") | (.body // "") | split("\n")[] | select(startswith("<!-- sbi-published-smoke:"))')"
-          if grep -Fxq -- "$marker" <<< "$existing_markers"; then
-            echo 'O alerta deste deploy ja existe.'
+          existing_alert="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=all&per_page=100" |
+            jq -r --arg marker "$marker" '
+              .[] | select(.pull_request == null and .user.login == "github-actions[bot]")
+              | select((.body // "") | split("\n") | any(rtrimstr("\r") == $marker))
+              | [.number, (.state == "closed" and .state_reason == "completed" and .closed_by.login == "github-actions[bot]")]
+              | @tsv')"
+          if [[ -n "$existing_alert" ]]; then
+            read -r issue_number reopen <<< "$existing_alert"
+            if [[ "$reopen" == true ]]; then
+              gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/$issue_number" \
+                --raw-field state=open --raw-field state_reason=reopened --jq '.html_url'
+            else
+              echo 'O alerta deste deploy ja existe.'
+            fi
             exit 0
           fi
 
@@ -169,3 +180,32 @@ jobs:
             --raw-field "body=$body" \
             --field "assignees[]=$GITHUB_REPOSITORY_OWNER" \
             --jq '.html_url'
+
+  resolve:
+    name: Resolve alerts after production smoke recovery
+    needs: smoke
+    if: github.event_name == 'repository_dispatch' && needs.smoke.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Close recovered GitHub alerts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          open_alerts="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" --jq '
+            .[] | select(.pull_request == null and .user.login == "github-actions[bot]")
+            | [(.body // "") | split("\n")[] | rtrimstr("\r")
+                | capture("^<!-- sbi-published-smoke:(?<id>dpl_[A-Za-z0-9]+) -->$").id] as $deployments
+            | select(($deployments | length) == 1 and .title == "Smoke de produção do SBI falhou (\($deployments[0]))")
+            | .number')"
+          if [[ -z "$open_alerts" ]]; then
+            echo 'Nenhum alerta de produção aberto.'
+            exit 0
+          fi
+
+          while IFS= read -r issue_number; do
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/$issue_number" \
+              --raw-field state=closed --raw-field state_reason=completed --jq '.html_url'
+          done <<< "$open_alerts"
